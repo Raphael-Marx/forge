@@ -11,7 +11,7 @@
 
 #+setupfile: .orgconfig
 
-Forge allows you to work with Git forges, currently Github and Gitlab,
+Forge allows you to work with Git forges, including Github, Gitlab and Forgejo,
 from the comfort of Magit and Emacs.
 
 #+texinfo: @noindent
@@ -21,7 +21,7 @@ This manual is for Forge version 0.6.9.
 :END:
 * Introduction
 
-Forge allows you to work with Git forges, currently Github and Gitlab,
+Forge allows you to work with Git forges, including Github, Gitlab and Forgejo,
 from the comfort of Magit and Emacs.
 
 Forge fetches issues, pull-requests and other data using the forge's
@@ -109,7 +109,7 @@ for example:
 #+end_src
 
 In ~~/.authinfo~ secrets are stored in plain text.  If you don't want
-that, then you should use the encrypted ~~/.authinfo.gpg~ instead:
+that, then you should use the encrypted =~/.authinfo.gpg= instead:
 
 #+begin_src emacs-lisp
   (setq auth-sources '("~/.authinfo.gpg"))
@@ -232,7 +232,7 @@ for example:
 #+end_src
 
 In ~~/.authinfo~ secrets are stored in plain text.  If you don't want
-that, then you should use the encrypted ~~/.authinfo.gpg~ instead:
+that, then you should use the encrypted =~/.authinfo.gpg= instead:
 
 #+begin_src emacs-lisp
   (setq auth-sources '("~/.authinfo.gpg"))
@@ -305,7 +305,7 @@ for example:
 #+end_src
 
 In ~~/.authinfo~ secrets are stored in plain text.  If you don't want
-that, then you should use the encrypted ~~/.authinfo.gpg~ instead:
+that, then you should use the encrypted =~/.authinfo.gpg= instead:
 
 #+begin_src emacs-lisp
   (setq auth-sources '("~/.authinfo.gpg"))
@@ -426,7 +426,7 @@ for example:
 #+end_src
 
 In ~~/.authinfo~ secrets are stored in plain text.  If you don't want
-that, then you should use the encrypted ~~/.authinfo.gpg~ instead:
+that, then you should use the encrypted =~/.authinfo.gpg= instead:
 
 #+begin_src emacs-lisp
   (setq auth-sources '("~/.authinfo.gpg"))
@@ -466,11 +466,48 @@ Next add a line like the following to the chosen file:
 Finish by typing ~M-x auth-source-forget-all-cached RET~.  If you don't
 do this, then Auth-Source may fail to look up the token.
 
+** Setup for Forgejo
+
+Codeberg is already registered in ~forge-alist~.  For a self-hosted
+Forgejo instance, add an entry like this:
+
+#+begin_src emacs-lisp
+  (add-to-list 'forge-alist
+               '("forge.example.org" "forge.example.org/api/v1"
+                 "forge.example.org" forge-forgejo-repository))
+#+end_src
+
+Set ~forgejo.user~ for Codeberg or ~forgejo.forge.example.org.user~
+for a self-hosted instance, using your login name:
+
+#+begin_src sh
+  git config --global forgejo.user YOUR-LOGIN
+#+end_src
+
+Generate a personal access token in Forgejo's application settings.
+The ~write:issue~ and ~write:repository~ scopes cover issue and
+pull-request operations.  Add ~read:notification~ to fetch
+notifications, ~read:user~ to discover user repositories, and
+~read:organization~ to discover organization repositories.  Select a
+token visibility that allows access to the repositories you track.
+
+Store the token using Auth-Source, for example in =~/.authinfo.gpg=:
+
+#+begin_example
+  machine codeberg.org/api/v1 login YOUR-LOGIN^forge password TOKEN
+#+end_example
+
+For a self-hosted instance, use its APIHOST from ~forge-alist~ as
+the machine.  If you replace an existing token, run
+~M-x auth-source-forget-all-cached~ before fetching again.
+
+Use ~forge-add-repository~ to start tracking a repository.  If you
+already track a Forgejo repository, use ~forge-pull~ to fetch topics
+into its existing entry.
+
 ** Setup a Partially Supported Host
 
-Forge currently only supports the Github and Gitlab APIs.
-
-It does however partially support a few additional forge types (see
+Forge also partially supports a few additional forge types (see
 [[*Partially Supported Forges]]) and other lighter weight software used
 to host Git repositories, which also provide a web interfaces (see
 [[*Supported Semi-Forges]]).  Forge doesn't use the APIs of such forges,
@@ -482,17 +519,8 @@ at least enables the use of commands such as ~forge-browse~.
 :UNNUMBERED: notoc
 :END:
 
-A few hosts, which use partially supported forge types, are available
-out-of-the-box, because they have an entry in the default value of
-option ~forge-alist~ (also see its docstring).  For example, the entry
-for https://codeberg.org in that variable looks like this:
-
-#+begin_src emacs-lisp
-  ("codeberg.org"                     ; GITHOST
-   "codeberg.org/api/v1"              ; APIHOST
-   "codeberg.org"                     ; WEBHOST and INSTANCE-ID
-   forge-gitea-repository)            ; CLASS
-#+end_src
+A few hosts that use partially supported forge types are registered
+by default in ~forge-alist~ (also see its docstring).
 
 To be able to add repositories from a, so far, unknown forge instance
 to your local database, you have to add an entry for that instance to
@@ -768,7 +796,7 @@ commands.  For ~forge-topic-menu~, see [[*Editing Topics]].
 
   This command lists all known repositories that belong to the user in
   a separate buffer.  Here "known" means that an entry exists in the
-  local database.  Only Github is supported for now.
+  local database.
 
 The below options controls which repositories are considered to be
 owned by the user.  They are additionally used by ~forge-fork~.
@@ -1221,10 +1249,10 @@ then the remote is never removed.
   has to be created first by forking it to an account the user has
   access to.
 
-  Currently this only supports Github and Gitlab.
+  This supports Github, Gitlab and Forgejo.
 
   With a prefix argument, fork all branches, not just the default
-  branch.  On Gitlab it is not possible to fork only the default.
+  branch.  Gitlab and Forgejo always fork all branches.
 
 - Key: N - H (forge-toggle-topic-legend) ::
 
@@ -1265,14 +1293,14 @@ then the remote is never removed.
   This command reads a host and a username from the user and adds all
   of that user's repositories on that host to the local database.
 
-  This may take a while. Only Github is supported at the moment.
+  This may take a while.  Github and Forgejo are supported.
 
 - Command: forge-add-organization-repositories ::
 
   This command reads a host and an organization from the user and adds
   all the organization's repositories on that host to the local database.
 
-  This may take a while. Only Github is supported at the moment.
+  This may take a while.  Github and Forgejo are supported.
 
 - Command: forge-remove-repository ::
 
@@ -1575,35 +1603,45 @@ implementation".  Support for other forges can lag behind a bit.
 - https://salsa.debian.org
 - https://framagit.org
 
-** Partially Supported Forges
 *** Forgejo https://forgejo.org
 :PROPERTIES:
 :UNNUMBERED: notoc
 :END:
 
-This is the next forge whose API will be supported.
+Forge uses Forgejo's REST API to fetch, create and edit issues, pull
+requests and comments, submit reviews, and fetch notifications for
+issues and pull requests.  The integration supports draft pull
+requests, labels, milestones, assignees and review requests.
+
+**** Forgejo Caveats
+
+- Forgejo uses one closed state for issues.  Forge displays closed
+  issues as completed.
+- Issue forms open in the browser.  Markdown issue templates can be
+  used in Forge's post buffer.  Pull-request templates are available
+  through the Forgejo web interface.
+- Draft toggling uses Forgejo's default ~WIP:~ and ~[WIP]:~ title prefixes.
+- Branch renaming requires an instance that exposes the branch
+  update endpoint.
 
 **** Forgejo Hosts
 
 - https://codeberg.org
 
+** Partially Supported Forges
 *** Gitea https://gitea.io
 :PROPERTIES:
 :UNNUMBERED: notoc
 :END:
 
-Once Forgejo is supported it might be fairly simple to support Gitea
-too, because the former is a fork of the latter, and their APIs might
-still be similar enough.
+Forge provides browser commands for Gitea instances.
 
 *** Gogs https://gogs.io
 :PROPERTIES:
 :UNNUMBERED: notoc
 :END:
 
-Once Forgejo is supported it might be fairly simple to support Gogs
-too, because the Forgejo is a fork of Gitea, which is a fork of Gogs,
-and their APIs might still be similar enough.
+Forge provides browser commands for Gogs instances.
 
 *** Bitbucket https://bitbucket.org
 :PROPERTIES:

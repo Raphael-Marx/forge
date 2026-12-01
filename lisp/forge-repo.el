@@ -433,7 +433,10 @@ REPO1 and/or REPO2 may also be nil, in which case return nil."
    prompt
    (if class
        (seq-keep (pcase-lambda (`(,githost ,_apihost ,_webhost ,c))
-                   (and (child-of-class-p c class) githost))
+                   (and (seq-some (lambda (parent)
+                                    (child-of-class-p c parent))
+                                  (ensure-list class))
+                        githost))
                  forge-alist)
      (mapcar #'car forge-alist))
    nil t))

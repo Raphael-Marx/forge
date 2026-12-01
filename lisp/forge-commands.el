@@ -208,7 +208,7 @@ repository cannot be determined, instead invoke `forge-add-repository'."
   (interactive)
   (if-let ((repo (forge-get-repository :stub?)))
       (let ((class (eieio-object-class repo)))
-        (if (eq class 'forge-github-repository)
+        (if (memq class '(forge-github-repository forge-forgejo-repository))
             (forge--pull-notifications class (oref repo githost))
           (user-error "Fetching notifications not supported for forge %S"
                       (oref repo forge))))
@@ -229,7 +229,12 @@ repository cannot be determined, instead invoke `forge-add-repository'."
 ;;;###autoload(autoload 'forge-pull-this-topic "forge-commands" nil t)
 (transient-define-suffix forge-pull-this-topic ()
   "Pull data about the topic at point from its forge."
-  :inapt-if-not #'forge--get-github-repository
+  :inapt-if-not (lambda ()
+                  (let ((topic (forge-current-topic)))
+                    (and topic
+                         (cl-typep (forge-get-repository topic)
+                                   '(or forge-github-repository
+                                        forge-forgejo-repository)))))
   :description "fetch"
   (interactive)
   (let ((topic (forge-current-topic t)))
@@ -583,7 +588,7 @@ lifts the limitation to active pull-requests."
   (interactive (list (read-string "Topic URL: ")))
   (cond-let*
     ((not (string-match "\
-/\\(issues\\|pull\\|discussions\\|merge_requests\\)/\\([0-9]+\\)\\'" url))
+/\\(issues\\|pulls?\\|discussions\\|merge_requests\\)/\\([0-9]+\\)\\'" url))
      (user-error "Not recognized as a topic URL: %s" url))
     [[number (string-to-number (match-string 2 url))]
      [repo-url (substring url 0 (match-beginning 1))]
@@ -767,8 +772,9 @@ point is currently on."
   :transient nil
   (interactive)
   (let ((pullreq (forge-current-pullreq t)))
-    (unless (forge-github-repository-p (forge-get-repository pullreq))
-      (user-error "This command is only available for Github"))
+    (unless (cl-typep (forge-get-repository pullreq)
+                      '(or forge-github-repository forge-forgejo-repository))
+      (user-error "This command is only available for Github and Forgejo"))
     (forge--setup-post-buffer pullreq #'forge--submit-approve-pullreq
       "%i;new-approval" "Approve pull-request #%i of %p")))
 
@@ -779,8 +785,9 @@ point is currently on."
   :transient nil
   (interactive)
   (let ((pullreq (forge-current-pullreq t)))
-    (unless (forge-github-repository-p (forge-get-repository pullreq))
-      (user-error "This command is only available for Github"))
+    (unless (cl-typep (forge-get-repository pullreq)
+                      '(or forge-github-repository forge-forgejo-repository))
+      (user-error "This command is only available for Github and Forgejo"))
     (forge--setup-post-buffer pullreq #'forge--submit-request-changes
       "%i;new-request" "Request changes for pull-request #%i of %p")))
 
@@ -1117,10 +1124,10 @@ number) and this command is made available as a substitute in the
   "Fork the current repository to FORK and add it as a REMOTE.
 
 If the fork already exists, then that isn't an error; the remote
-is added anyway.  Currently this only supports Github and Gitlab.
+is added anyway.  This supports Github, Gitlab and Forgejo.
 
 With prefix argument ALL, fork all branches, not just the default
-branch.  On Gitlab it is not possible to fork only the default."
+branch.  Gitlab and Forgejo always fork all branches."
   (interactive
     (let ((fork (magit-completing-read "Fork to"
                                        (mapcar #'car forge-owned-accounts))))
@@ -1206,7 +1213,8 @@ Also update the upstream branches of local branches accordingly."
 
 (defun forge--set-default-branch-read-args ()
   (let* ((repo (forge-get-repository :tracked))
-         (_ (unless (forge-github-repository-p repo)
+         (_ (unless (cl-typep repo
+                              '(or forge-github-repository forge-forgejo-repository))
               (user-error "Updating default branch not supported for forge `%s'"
                           (oref repo forge))))
          (remote (or (and (fboundp 'forge--get-remote)
@@ -1360,6 +1368,8 @@ upstream remote."
      (lambda () (interactive) (info "(forge)Setup for Another Github Instance")))
     ("l" "Learn how to configure another Gitlab host"
      (lambda () (interactive) (info "(forge)Setup for Another Gitlab Instance")))
+    ("j" "Learn how to configure a Forgejo host"
+     (lambda () (interactive) (info "(forge)Setup for Forgejo")))
     ("p" "Learn how to configure partially supported host"
      (lambda () (interactive) (info "(forge)Setup a Partially Supported Host")))]
 
@@ -1488,22 +1498,24 @@ upstream remote."
 ;;;###autoload
 (defun forge-add-user-repositories (host user)
   "Add all of USER's repositories from HOST to the database.
-This may take a while.  Only Github is supported at the moment."
+This may take a while.  Github and Forgejo are supported."
   (interactive
-    (list (forge-read-host "Add repositories from Github host"
-                           'forge-github-repository)
+    (list (forge-read-host "Add repositories from host"
+                           '(forge-github-repository forge-forgejo-repository))
           (read-string "User: ")))
-  (forge--add-user-repos 'forge-github-repository host user))
+  (forge--add-user-repos (nth 3 (forge--get-forge-host (forge--as-githost host) t))
+                         host user))
 
 ;;;###autoload
 (defun forge-add-organization-repositories (host organization)
   "Add all of ORGANIZATION's repositories from HOST to the database.
-This may take a while.  Only Github is supported at the moment."
+This may take a while.  Github and Forgejo are supported."
   (interactive
-    (list (forge-read-host "Add repositories from Github host"
-                           'forge-github-repository)
+    (list (forge-read-host "Add repositories from host"
+                           '(forge-github-repository forge-forgejo-repository))
           (read-string "Organization: ")))
-  (forge--add-organization-repos 'forge-github-repository host organization))
+  (forge--add-organization-repos (nth 3 (forge--get-forge-host (forge--as-githost host) t))
+                                 host organization))
 
 ;;; Cleanup
 

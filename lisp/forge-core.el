@@ -73,9 +73,9 @@
      "framagit.org" forge-gitlab-repository)
     ("gitlab.gnome.org" "gitlab.gnome.org/api/v4"
      "gitlab.gnome.org" forge-gitlab-repository)
-    ;; Forges (API unsupported)
     ("codeberg.org" "codeberg.org/api/v1"
      "codeberg.org" forge-forgejo-repository)
+    ;; Forges (API unsupported)
     ("bitbucket.org" "api.bitbucket.org/2.0"
      "bitbucket.org" forge-bitbucket-repository)
     ;; Semi-Forges

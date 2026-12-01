@@ -212,8 +212,7 @@ Here \"known\" means that an entry exists in the local database."
   "List your own known repositories in a separate buffer.
 Here \"known\" means that an entry exists in the local database
 and options `forge-owned-accounts' and `forge-owned-ignored'
-controls which repositories are considered to be owned by you.
-Only Github is supported for now."
+control which repositories are considered to be owned by you."
   :class 'forge--repo-list-command :type 'repo :filter 'owned :global t
   (interactive)
   (forge-repository-list-setup 'owned #'forge--ls-owned-repos)

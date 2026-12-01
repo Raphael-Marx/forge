@@ -322,9 +322,11 @@ Insert the value of `branch.BRANCH.description' of the source BRANCH."
   "Dispatch a post creation command."
   [["Set"
     :if (lambda ()
-          (and (forge-github-repository-p (forge-get-repository :tracked))
-               (string-prefix-p "new-"
-                                (file-name-nondirectory buffer-file-name))))
+          (let ((repo (forge-get-repository :tracked)))
+            (and (or (forge--childp repo 'forge-github-repository)
+                     (forge--childp repo 'forge-forgejo-repository))
+                 (string-prefix-p "new-"
+                                  (file-name-nondirectory buffer-file-name)))))
     ("-m" forge-new-topic-set-milestone)
     ("-l" forge-new-topic-set-labels)
     ("-a" forge-new-topic-set-assignees)

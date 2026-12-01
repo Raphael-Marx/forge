@@ -1,6 +1,8 @@
 # -*- mode: org -*-
 * v0.7.0    UNRELEASED
 
+- Added Forgejo REST API integration, including support for Codeberg.
+
 - When the user changed the value of Git variable ~forge.remote~, the
   old value continued to be used in existing Magit buffers.  eba76a5a
 

@@ -24,8 +24,7 @@
 
 ;; This library implements support for notifications.
 
-;; Only Github is supported.  Note however that Github's notification
-;; API is abysmal.  It is, to mention just one defect, not possibly to
+;; Github and Forgejo are supported.  Github's notification API is abysmal.  It is, to mention just one defect, not possibly to
 ;; reliably determine whether a topic has unread changes.  In the absense
 ;; of a adequate API, we are forced to fall back to faulty heuristics.
 

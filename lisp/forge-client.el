@@ -127,6 +127,7 @@
                                         :key #'cadr :test #'equal)))
                  ('forge-github-repository 'github)
                  ('forge-gitlab-repository 'gitlab)
+                 ('forge-forgejo-repository 'forgejo)
                  (_ 'github)))))
 
 (defun forge--prepare-mutation (mutation &optional query var)
