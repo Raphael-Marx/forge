@@ -936,6 +936,24 @@ as a string."
      'confirm
      (mapconcat #'cadr value ","))))
 
+(defun forge--split-yaml-frontmatter (string)
+  (with-temp-buffer
+    (save-excursion (insert string))
+    (skip-chars-forward "\s\t\n\r")
+    (if-let ((beg (and (looking-at "^---[\s\t]*$")
+                       (point)))
+             (end (and (zerop (forward-line))
+                       (re-search-forward "^---[\s\t]*$" nil t)
+                       (match-beginning 0)))
+             (body (match-end 0)))
+        (cons (string-trim (buffer-str body (point-max)))
+              (yaml-parse-string (buffer-str beg end)
+                                 :object-type 'alist
+                                 :sequence-type 'list
+                                 :null-object nil
+                                 :false-object nil))
+      (list (string-trim (buffer-str))))))
+
 (defun forge--read-topic-template (type &optional repo)
   (let ((choices
          (mapcar (pcase-lambda (`(,id ,name ,desc))
@@ -1763,7 +1781,10 @@ With prefix argument VISIT, also visit the topic."
   :class 'forge--topic-set-state-command
   :state 'unplanned
   :getter #'forge-current-issue
-  :if #'forge-current-issue)
+  :if (lambda ()
+        (when-let ((issue (forge-current-issue)))
+          (not (forge--childp (forge-get-repository issue)
+                              'forge-forgejo-repository)))))
 
 (transient-define-suffix forge-chatter-state-set-duplicate ()
   "Set the state of the current discussion or issue to `duplicate'."

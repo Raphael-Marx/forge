@@ -952,24 +952,6 @@
                                   .about nil nil .url nil nil nil nil))))
                       links))))))))
 
-(defun forge--split-yaml-frontmatter (string)
-  (with-temp-buffer
-    (save-excursion (insert string))
-    (skip-chars-forward "\s\t\n\r")
-    (if-let ((beg (and (looking-at "^---[\s\t]*$")
-                       (point)))
-             (end (and (zerop (forward-line))
-                       (re-search-forward "^---[\s\t]*$" nil t)
-                       (match-beginning 0)))
-             (body (match-end 0)))
-        (cons (string-trim (buffer-str body (point-max)))
-              (yaml-parse-string (buffer-str beg end)
-                                 :object-type 'alist
-                                 :sequence-type 'list
-                                 :null-object nil
-                                 :false-object nil))
-      (list (string-trim (buffer-str))))))
-
 ;;;; Miscellaneous
 
 (cl-defmethod forge--add-user-repos
@@ -1417,15 +1399,15 @@
     (lambda (_)
       (forge--pull
        repo
-       (lambda ()
-         (when-let* ((branch (or (forge--pullreq-branch-active topic)
+       (lambda (repo)
+         (when-let* ((remote (oref repo remote))
+                     (branch (or (forge--pullreq-branch-active topic)
                                  (forge--branch-pullreq topic)))
-                     (upstream (magit-get-local-upstream-branch branch))
-                     (remote (oref repo remote)))
+                     (upstream (magit-get-local-upstream-branch branch)))
            (magit-call-git "checkout" upstream)
            (magit-call-git "pull" "--ff-only" remote (magit-pull-arguments))
-           (magit-call-git "branch" "-d" branch)
-           (forge-refresh-buffer)))))))
+           (magit-call-git "branch" "-d" branch))
+         (forge-refresh-buffer))))))
 
 ;;; _
 ;; Local Variables:

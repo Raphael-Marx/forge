@@ -56,6 +56,14 @@
     :callback (lambda (data &rest _) (funcall callback data))
     :errorback (or errorback t)))
 
+(defun forge--forgejo-get-optional (repo path callback errorback)
+  (forge--forgejo-get
+   repo path callback nil nil
+   (lambda (err headers status req)
+     (if (equal (seq-take (cdr err) 2) '(http 404))
+         (funcall callback nil)
+       (funcall errorback err headers status req)))))
+
 (cl-defmethod forge--identify-repo ((_class (subclass forge-forgejo-repository))
                                     host owner name)
   (pcase-let ((`(,_ ,apihost ,hostid ,_) (forge--get-forge-host host t)))
@@ -77,12 +85,18 @@
 (cl-defmethod forge--pull ((repo forge-forgejo-repository)
                            &optional callback since)
   (let ((buffer (current-buffer))
+        (api-repo repo)
         (since (and since (date-to-time since)))
+        (snapshot nil)
+        (changed-comments nil)
+        (comment-counts nil)
         (metadata nil)
         (topics nil)
-        (resources '((assignees . "assignees")
-                     (labels . "labels")
-                     (milestones . "milestones")))
+        (resources (if (magit-get-boolean "forge.omitExpensive")
+                       '((milestones . "milestones"))
+                     '((assignees . "assignees")
+                       (labels . "labels")
+                       (milestones . "milestones"))))
         (errorback (lambda (err headers status req)
                      (forge--msg repo nil t "Pulling REPO")
                      (ghub--errorback err headers status req))))
@@ -90,32 +104,47 @@
     (forge--msg repo t nil "Pulling REPO")
     (cl-labels
         ((finish ()
+           (forge--forgejo-reconcile-repository-location repo metadata buffer)
            (closql-with-transaction (forge-db)
              (forge--forgejo-store-repository repo metadata)
              (dolist (data topics)
                (forge--forgejo-store-topic repo data))
+             ;; Forgejo uses this timestamp for the repository comment feed.
+             ;; Individual topic pulls must not advance it.
+             (when (and snapshot (not since) (not (oref repo selective-p)))
+               (oset repo issues-until snapshot))
              (oset repo condition :tracked))
            (forge--msg repo t t "Pulling REPO")
            (cond (callback (funcall callback repo))
                  ((oref repo selective-p))
                  (t (forge--maybe-git-fetch repo buffer))))
          (details (remaining)
-           (while (and remaining
-                       (eq (alist-get 'comments (car remaining)) 0)
-                       (or (not (assq 'base (car remaining)))
-                           (assq 'requested_reviewers (car remaining))))
-             (push (pop remaining) topics))
-           (if-let ((data (pop remaining)))
-               (forge--forgejo-fetch-topic-details
-                repo data (lambda (data)
-                            (push data topics)
-                            (details remaining))
-                errorback)
+           (catch 'request
+             (while remaining
+               (let* ((data (pop remaining))
+                      (number (alist-get 'number data))
+                      (count (alist-get 'comments data))
+                      (fetch-comments
+                       (and (not (eq count 0))
+                            (or (not changed-comments)
+                                (gethash number changed-comments)
+                                (not (equal count (gethash number comment-counts)))))))
+                 (if (or fetch-comments
+                         (and (assq 'base data)
+                              (not (assq 'requested_reviewers data))))
+                     (throw 'request
+                            (forge--forgejo-fetch-topic-details
+                             api-repo data (lambda (data)
+                                         (push data topics)
+                                         (details remaining))
+                             errorback (not fetch-comments)))
+                   (push (if (eq count 0) (cons '(comments-data) data) data)
+                         topics))))
              (finish)))
          (pulls (issues)
            (if (alist-get 'has_pull_requests metadata)
                (forge--forgejo-get
-                repo "/repos/:owner/:repo/pulls"
+                api-repo "/repos/:owner/:repo/pulls"
                 (lambda (pulls)
                   (details
                    (append issues
@@ -132,45 +161,152 @@
            (cond ((oref repo selective-p) (finish))
                  ((alist-get 'has_issues metadata)
                   (forge--forgejo-get
-                   repo "/repos/:owner/:repo/issues" #'pulls
+                   api-repo "/repos/:owner/:repo/issues" #'pulls
                    `((state . "all") (type . "issues")
                      ,@(and since
                             `((since . ,(format-time-string
                                          "%FT%TZ" since t)))))
                    t errorback))
                  (t (pulls nil))))
-         (get-templates ()
-           (if (alist-get 'has_issues metadata)
+         (get-changed-comments ()
+           (if-let ((cutoff (and (not since)
+                                 (not (oref repo selective-p))
+                                 (oref repo issues-until))))
                (forge--forgejo-get
-                repo "/repos/:owner/:repo/issue_templates"
-                (lambda (rows)
-                  (push (cons 'issue-templates rows) metadata)
+                api-repo "/repos/:owner/:repo/issues/comments"
+                (lambda (comments)
+                  (let ((numbers (mapcar (lambda (comment)
+                                          (forge--forgejo-url-number
+                                           (alist-get 'issue_url comment)))
+                                        comments)))
+                    (unless (memq nil numbers)
+                      (setq changed-comments (make-hash-table :test #'eql)
+                            comment-counts (forge--forgejo-comment-counts repo))
+                      (dolist (number numbers)
+                        (puthash number t changed-comments))))
                   (issues))
-                nil nil
+                `((since . ,cutoff)) t
                 (lambda (err headers status req)
                   (if (equal (seq-take (cdr err) 2) '(http 404))
                       (issues)
                     (funcall errorback err headers status req))))
              (issues)))
+         (get-pullreq-template ()
+           (if (and (alist-get 'has_pull_requests metadata)
+                    (not (alist-get 'empty metadata)))
+               (forge--forgejo-fetch-pullreq-template
+                api-repo (lambda (template)
+                       (push (cons 'pullreq-template template) metadata)
+                       (get-changed-comments))
+                errorback)
+             (get-changed-comments)))
+         (get-issue-templates ()
+           (if (alist-get 'has_issues metadata)
+               (forge--forgejo-get-optional
+                api-repo "/repos/:owner/:repo/issue_templates"
+                (lambda (rows)
+                  (push (cons 'issue-templates rows) metadata)
+                  (forge--forgejo-get-optional
+                   api-repo "/repos/:owner/:repo/issue_config"
+                   (lambda (config)
+                     (push (cons 'issue-config config) metadata)
+                     (get-pullreq-template))
+                   errorback))
+                errorback)
+             (get-pullreq-template)))
          (get-metadata ()
            (if-let ((resource (pop resources)))
                (forge--forgejo-get
-                repo (concat "/repos/:owner/:repo/" (cdr resource))
+                api-repo (concat "/repos/:owner/:repo/" (cdr resource))
                 (lambda (rows)
                   (push (cons (car resource) rows) metadata)
                   (get-metadata))
                 (and (eq (car resource) 'milestones) '((state . "all")))
                 t errorback)
-             (get-templates))))
-      (forge--forgejo-get
-       repo "/repos/:owner/:repo"
-       (lambda (data)
-         (setq metadata data)
-         (if (or (alist-get 'has_issues data)
-                 (alist-get 'has_pull_requests data))
-             (get-metadata)
-           (finish)))
-       nil nil errorback))))
+             (get-issue-templates)))
+         (received-repository (data headers &rest _)
+           (setq metadata data)
+           (let-alist data
+             (let ((id (oref repo forge-id)))
+               (when (and (forge--forgejo-numeric-id-p id)
+                          (not (equal id (number-to-string .id))))
+                 (forge--msg repo nil t "Pulling REPO")
+                 (user-error "The remote now points to a different Forgejo repository")))
+             ;; The canonical path keeps child requests working after a rename,
+             ;; including when the user declines to update the Git remote.
+             (unless (and (equal (oref repo owner) .owner.login)
+                          (equal (oref repo name) .name))
+               (setq api-repo (forge-forgejo-repository
+                               :forge (oref repo forge) :apihost (oref repo apihost)
+                               :owner .owner.login :name .name))))
+           ;; Begin the next scan just before this request.  An edit during
+           ;; the current pull must still be considered on the next pull.
+           (when-let ((date (cdr (assoc-string "Date" headers t)))
+                      (time (ignore-errors (date-to-time date))))
+             (setq snapshot (format-time-string "%FT%TZ" (time-subtract time 1) t)))
+           (if (or (alist-get 'has_issues data)
+                   (alist-get 'has_pull_requests data))
+               (get-metadata)
+             (finish)))
+         (get-repo-by-name ()
+           (forge--rest repo "GET" "/repos/:owner/:repo" nil
+             :callback #'received-repository
+             :errorback errorback)))
+      (let ((id (oref repo forge-id)))
+        (if (forge--forgejo-numeric-id-p id)
+            (forge--rest repo "GET" (concat "/repositories/" id) nil
+              :callback #'received-repository
+              :errorback (lambda (err headers status req)
+                           (if (equal (seq-take (cdr err) 2) '(http 404))
+                               (get-repo-by-name)
+                             (funcall errorback err headers status req))))
+          (get-repo-by-name))))))
+
+(defun forge--forgejo-numeric-id-p (id)
+  (and (stringp id) (string-match-p "\\`[0-9]+\\'" id)))
+
+(defun forge--forgejo-reconcile-repository-location (repo data buffer)
+  (let-alist data
+    (let ((remote (oref repo remote))
+          (previous (oref repo slug))
+          (current (concat .owner.login "/" .name)))
+      (when (and (not (equal previous current))
+                 (or (not remote)
+                     (and (buffer-live-p buffer)
+                          (with-current-buffer buffer
+                            (and
+                             (yes-or-no-p
+                              (format "Moved to %s on Forgejo.  Update remote.%s.url?"
+                                      current remote))
+                             (let* ((url (magit-get "remote" remote "url"))
+                                    (suffix (concat (regexp-quote previous)
+                                                    "\\(\\.git\\)?\\'"))
+                                    (new (if (and url (string-match suffix url))
+                                             (concat (substring url 0 (match-beginning 0))
+                                                     current (match-string 1 url))
+                                           .clone_url)))
+                               (zerop (magit-call-git "remote" "set-url" remote new))))))))
+        (oset repo owner .owner.login)
+        (oset repo name .name)))))
+
+(defun forge--forgejo-url-number (url)
+  (and url (string-match "/\\([0-9]+\\)\\'" url)
+       (string-to-number (match-string 1 url))))
+
+(defun forge--forgejo-comment-counts (repo)
+  (let ((counts (make-hash-table :test #'eql)))
+    (pcase-dolist (`(,number ,count)
+                   (forge-sql
+                    [:select [issue:number (funcall count *)] :from issue
+                     :join issue-post :on (= issue:id issue-post:issue)
+                     :where (= issue:repository $s1) :group-by issue:number
+                     :union-all
+                     :select [pullreq:number (funcall count *)] :from pullreq
+                     :join pullreq-post :on (= pullreq:id pullreq-post:pullreq)
+                     :where (= pullreq:repository $s1) :group-by pullreq:number]
+                    (oref repo id)))
+      (puthash number count counts))
+    counts))
 
 (cl-defmethod forge--pull-topic ((repo forge-forgejo-repository) topic
                                  &optional (callback #'forge-refresh-buffer))
@@ -203,17 +339,20 @@
                (pullreq)
              (ghub--errorback err headers status req))))))))
 
-(defun forge--forgejo-fetch-topic-details (repo data callback &optional errorback)
+(defun forge--forgejo-fetch-topic-details
+    (repo data callback &optional errorback skip-comments)
   (let ((number (alist-get 'number data)))
     (cl-labels
         ((comments (data)
-           (if (eq (alist-get 'comments data) 0)
-               (funcall callback data)
-             (forge--forgejo-get
-              repo (format "/repos/:owner/:repo/issues/%s/comments" number)
-              (lambda (comments)
-                (funcall callback (cons (cons 'comments-data comments) data)))
-              nil t errorback))))
+           (cond ((eq (alist-get 'comments data) 0)
+                  (funcall callback (cons '(comments-data) data)))
+                 (skip-comments (funcall callback data))
+                 (t
+                  (forge--forgejo-get
+                   repo (format "/repos/:owner/:repo/issues/%s/comments" number)
+                   (lambda (comments)
+                     (funcall callback (cons (cons 'comments-data comments) data)))
+                   nil t errorback)))))
       (if (and (assq 'base data) (not (assq 'requested_reviewers data)))
           (forge--forgejo-get
            repo (format "/repos/:owner/:repo/pulls/%s/reviews" number)
@@ -248,14 +387,16 @@
     (oset repo stars          .stars_count)
     (oset repo watchers       .watchers_count)
     (let ((id (oref repo id)))
-      (oset repo assignees
-            (mapcar (apply-partially #'forge--forgejo-assignee-row id) .assignees))
-      (oset repo labels
-            (mapcar (apply-partially #'forge--forgejo-label-row id) .labels))
+      (when (assq 'assignees data)
+        (oset repo assignees
+              (mapcar (apply-partially #'forge--forgejo-assignee-row id) .assignees)))
+      (when (assq 'labels data)
+        (oset repo labels
+              (mapcar (apply-partially #'forge--forgejo-label-row id) .labels)))
       (oset repo milestones
             (mapcar (apply-partially #'forge--forgejo-milestone-row id) .milestones)))
-    (when (assq 'issue-templates data)
-      (forge--forgejo-store-templates repo .issue-templates))))
+    (forge--forgejo-store-templates
+     repo .issue-templates .issue-config .pullreq-template)))
 
 (defun forge--forgejo-assignee-row (repo-id user)
   (let-alist user
@@ -280,24 +421,87 @@
                          (vconcat (cons repo-id (funcall row-function repo-id item))))
                        data))))
 
-(defun forge--forgejo-store-templates (repo templates)
-  (oset repo topic-templates
-        (when templates
-          (cons (list (forge--object-id (oref repo id) "blank-issue")
-                      'issue "zzz" "Blank issue" nil nil nil nil nil nil nil nil)
-                (mapcar
-                 (lambda (template)
-                   (let-alist template
-                     (let ((url (and .body
-                                     (concat
-                                      (forge--format repo 'create-issue-url-format)
-                                      "?template=" (url-hexify-string .file_name)))))
-                       (list (forge--object-id (oref repo id) .file_name)
-                             (if url 'link 'issue) .file_name .name .about .title
-                             (unless url
-                               (concat "# " .title "\n\n" .content))
-                             url nil nil nil .labels))))
-                 templates)))))
+(defun forge--forgejo-fetch-pullreq-template (repo callback errorback)
+  (let ((resource "/repos/:owner/:repo/contents"))
+    (cl-labels
+        ((find-template (entries)
+           (seq-find (lambda (entry)
+                       (let-alist entry
+                         (and (equal .type "file")
+                              (equal (downcase .name)
+                                     "pull_request_template.md"))))
+                     entries))
+         (read-template (entry)
+           (let-alist entry
+             (forge--forgejo-get-optional
+              repo (concat resource "/"
+                           (mapconcat #'url-hexify-string
+                                      (split-string .path "/") "/"))
+              callback errorback)))
+         (search-dirs (dirs root)
+           (if-let ((dir (car dirs)))
+               (forge--forgejo-get-optional
+                repo (concat resource "/" dir)
+                (lambda (entries)
+                  (if-let ((entry (find-template entries)))
+                      (read-template entry)
+                    (search-dirs (cdr dirs) root)))
+                errorback)
+             (if-let ((entry (find-template root)))
+                 (read-template entry)
+               (funcall callback nil)))))
+      (forge--forgejo-get-optional
+       repo resource
+       (lambda (entries)
+         (let ((dirs (seq-keep (lambda (entry)
+                                 (let-alist entry
+                                   (and (equal .type "dir") .name)))
+                               entries)))
+           (search-dirs (seq-filter (lambda (dir) (member dir dirs))
+                                    '(".forgejo" ".gitea" ".github" "docs"))
+                        entries)))
+       errorback))))
+
+(defun forge--forgejo-store-templates (repo templates config pullreq)
+  (let ((id (oref repo id))
+        (links (alist-get 'contact_links config)))
+    (oset repo topic-templates
+          (append
+           (mapcar
+            (lambda (template)
+              (let-alist template
+                (let ((url (and .body
+                                (concat
+                                 (forge--format repo 'create-issue-url-format)
+                                 "?template=" (url-hexify-string .file_name)))))
+                  (list (forge--object-id id .file_name)
+                        (if url 'link 'issue) .file_name .name .about .title
+                        (unless url (concat "# " .title "\n\n" .content))
+                        url nil nil nil .labels))))
+            templates)
+           (when (and (or templates links)
+                      (alist-get 'blank_issues_enabled config t))
+             (list (list (forge--object-id id "blank-issue")
+                         'issue "zzz" "Blank issue" nil nil nil nil nil nil nil nil)))
+           (mapcar (lambda (link)
+                     (let-alist link
+                       (list (forge--object-id id (concat "contact:" .url))
+                             'link "zzz" .name .about nil nil .url nil nil nil nil)))
+                   links)
+           (let-alist pullreq
+             (when (and .content (equal .encoding "base64"))
+               (let* ((path .path)
+                      (content (decode-coding-string (base64-decode-string .content)
+                                                     'utf-8))
+                      (parts (condition-case nil
+                                 (forge--split-yaml-frontmatter content)
+                               (error (list content)))))
+                 (let-alist (cdr parts)
+                   (list (list (forge--object-id id (concat "pullreq:" path))
+                               'pullreq path (or .name "Pull request")
+                               .about .title
+                               (concat "# " .title "\n\n" (car parts))
+                               nil nil nil nil .labels))))))))))
 
 (defun forge--forgejo-store-topic (repo data)
   (let-alist data
@@ -363,7 +567,8 @@
             (oset topic head-user .head.repo.owner.login)
             (oset topic head-repo .head.repo.full_name)
             (forge--set-connections repo topic 'review-requests .requested_reviewers))
-          (forge--forgejo-store-comments topic .comments-data)))
+          (when (assq 'comments-data data)
+            (forge--forgejo-store-comments topic .comments-data))))
       topic)))
 
 (defun forge--forgejo-store-comments (topic comments)
@@ -402,23 +607,20 @@
            ((next ()
               (if notifications
                   (let-alist (pop notifications)
-                    (let ((type (pcase .subject.type
-                                  ("Issue" 'issue)
-                                  ((or "Pull" "PullRequest") 'pullreq))))
-                      (if (and type .subject.url
-                               (string-match "/\\([0-9]+\\)\\'" .subject.url))
-                          (let* ((number (string-to-number
-                                          (match-string 1 .subject.url)))
-                                 (repo (forge-get-repository
-                                        (list githost .repository.owner.login
-                                              .repository.name) nil :valid?)))
+                    (if-let ((type (pcase .subject.type
+                                     ("Issue" 'issue)
+                                     ((or "Pull" "PullRequest") 'pullreq)))
+                             (number (forge--forgejo-url-number .subject.url)))
+                        (let ((repo (forge-get-repository
+                                     (list githost .repository.owner.login
+                                           .repository.name) nil :valid?)))
                             (if repo
                                 (forge--forgejo-fetch-notification
                                  (forge-get-repository repo nil :insert!)
                                  number type .id .subject.url .updated_at
                                  .unread #'next)
                               (next)))
-                        (next))))
+                      (next)))
                 (forge--msg nil t t "Pulling notifications")
                 (when (buffer-live-p buffer)
                   (forge-refresh-buffer buffer))
@@ -485,9 +687,9 @@
 
 ;;; Mutations
 
-(defun forge--forgejo-submit (object method resource params)
+(defun forge--forgejo-submit (object method resource params &optional callback)
   (forge--rest object method resource params
-    :callback (forge--post-submit-callback)
+    :callback (or callback (forge--post-submit-callback))
     :errorback (forge--post-submit-errorback)))
 
 (defun forge--forgejo-topic-resource (topic)
@@ -526,13 +728,30 @@
        (body . ,body)
        ,@(forge--forgejo-new-topic-fields repo)))))
 
+(cl-defmethod forge--create-pullreq-from-issue
+  ((_repo forge-forgejo-repository) (issue forge-issue) source target)
+  (let ((number (oref issue number))
+        (title (oref issue title)))
+    (forge--setup-post-buffer 'new-pullreq #'forge--submit-create-pullreq
+      (format "new-pullreq-for-issue-%s" number)
+      (format "Create pull-request for #%s on %%p" number)
+      `((forge--buffer-base-branch ,target)
+        (forge--buffer-head-branch ,source))
+      (lambda ()
+        (when (equal (buffer-string) "# ")
+          (goto-char (point-max))
+          (insert (format "%s\n\nCloses #%s\n" title number)))))))
+
 (cl-defmethod forge--submit-create-pullreq ((repo forge-forgejo-repository) _)
   (pcase-let* ((`(,title . ,body) (forge--post-buffer-text))
-               (`(,base-remote . ,base)
+               (`(,_base-remote . ,base)
                 (magit-split-branch-name forge--buffer-base-branch))
                (`(,head-remote . ,head)
                 (magit-split-branch-name forge--buffer-head-branch))
-               (head-repo (forge-get-repository :stub head-remote)))
+               (head-repo (forge-get-repository :stub head-remote))
+               (cross-repo (not (forge-repository-equal repo head-repo))))
+    (unless (equal (oref repo apihost) (oref head-repo apihost))
+      (user-error "The source repository must be on the same Forgejo instance"))
     (forge--forgejo-submit
      repo "POST" "/repos/:owner/:repo/pulls"
      `((title . ,(if forge--buffer-draft-p
@@ -540,10 +759,26 @@
                    title))
        (body . ,body)
        (base . ,base)
-       (head . ,(if (equal base-remote head-remote)
-                    head
-                  (concat (oref head-repo owner) ":" head)))
-       ,@(forge--forgejo-new-topic-fields repo)))))
+       (head . ,(if cross-repo (concat (oref head-repo owner) ":" head) head))
+       ,@(forge--forgejo-new-topic-fields repo))
+     (and cross-repo
+          (apply-partially #'forge--forgejo-allow-maintainer-edit
+                           repo (forge--post-submit-callback))))))
+
+(defun forge--forgejo-allow-maintainer-edit (repo callback pullreq &rest args)
+  (let-alist pullreq
+    (if .allow_maintainer_edit
+        (apply callback pullreq args)
+      ;; The create endpoint does not accept this option.  Even when
+      ;; editing it fails, submit the successful creation to the caller.
+      (forge-rest repo "PATCH" (format "/repos/:owner/:repo/pulls/%s" .number)
+        ((allow_maintainer_edit t))
+        :callback (lambda (&rest _) (apply callback pullreq args))
+        :errorback
+        (lambda (&rest _)
+          (message "Pull request #%s created, but enabling maintainer edits failed"
+                   .number)
+          (apply callback pullreq args))))))
 
 (cl-defmethod forge--submit-create-post
   ((_repo forge-forgejo-repository) (topic forge-topic))
@@ -582,8 +817,12 @@
 
 (cl-defmethod forge--set-topic-state
   ((_repo forge-forgejo-repository) (topic forge-topic) state)
-  (forge--forgejo-set-topic-field topic 'state
-                                 (if (eq state 'open) "open" "closed")))
+  (forge--forgejo-set-topic-field
+   topic 'state
+   (pcase state
+     ('open "open")
+     ((or 'completed 'rejected) "closed")
+     (_ (user-error "Forgejo cannot set the topic state to %s" state)))))
 
 (defconst forge--forgejo-draft-prefix-regexp
   (concat "\\`" (regexp-opt '("WIP:" "[WIP]:")) "[[:space:]]*"))

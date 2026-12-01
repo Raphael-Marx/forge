@@ -1613,16 +1613,27 @@ requests and comments, submit reviews, and fetch notifications for
 issues and pull requests.  The integration supports draft pull
 requests, labels, milestones, assignees and review requests.
 
+Use ~forge-create-pullreq-from-issue~ to start a pull-request with a
+closing reference to an open issue.  The issue keeps its own number
+and conversation.  When opening a pull request from a fork, Forge
+enables maintainer edits where the server permits them.
+
 **** Forgejo Caveats
 
 - Forgejo uses one closed state for issues.  Forge displays closed
   issues as completed.
-- Issue forms open in the browser.  Markdown issue templates can be
-  used in Forge's post buffer.  Pull-request templates are available
-  through the Forgejo web interface.
+- Markdown issue and pull-request templates are available in Forge's
+  post buffer.  Issue forms open in the browser.  The issue chooser
+  includes configured contact links and respects the blank issue setting.
 - Draft toggling uses Forgejo's default ~WIP:~ and ~[WIP]:~ title prefixes.
 - Branch renaming requires an instance that exposes the branch
   update endpoint.
+- Repository pulls use the Forgejo repository ID to follow
+  renames and transfers.  Forge offers to update the Git remote
+  when it detects a new repository location.
+- Repository pulls list issues and pull requests so that deleted
+  comments can be detected.  Repeat pulls use the repository comment
+  feed to refresh threads with changes.
 
 **** Forgejo Hosts
 

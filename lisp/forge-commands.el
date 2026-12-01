@@ -683,14 +683,20 @@ With prefix argument MENU, also show the topic menu."
       (forge--buffer-template  ,template))))
 
 (transient-define-suffix forge-create-pullreq-from-issue (issue source target)
-  "Convert an existing ISSUE into a pull-request."
-  :description "convert to pull-request"
+  "Create a pull-request from an existing ISSUE.
+Github converts the issue in place.  Forgejo creates a separate
+pull-request with a reference that closes the issue when merged."
+  :description (lambda ()
+                 (if (forge--childp (forge-get-repository :stub?)
+                                    'forge-forgejo-repository)
+                     "create linked pull-request"
+                   "convert to pull-request"))
   :if (lambda ()
-        (and (forge--get-github-repository)
-             (let ((issue (forge-current-issue)))
-               (and issue (eq (oref issue state) 'open)
-                    issue))))
-  (interactive (cons (forge-read-open-issue "Convert issue")
+        (when-let ((issue (forge-current-issue)))
+          (and (eq (oref issue state) 'open)
+               (cl-typep (forge-get-repository issue)
+                         '(or forge-github-repository forge-forgejo-repository)))))
+  (interactive (cons (forge-read-open-issue "Create pull-request from issue")
                      (forge-create-pullreq--read-args)))
   (setq issue (forge-get-issue issue))
   (forge--create-pullreq-from-issue (forge-get-repository issue)
